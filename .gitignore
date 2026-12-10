@@ -1,0 +1,17 @@
+# Dependencies & builds
+node_modules/
+dist/
+bin/
+*.exe
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+deploy/.env
+
+# Editor & OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

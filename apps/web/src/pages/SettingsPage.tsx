@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Bot, CheckCircle2, Plus, Trash2, Sparkles } from 'lucide-react';
+import { Bot, CheckCircle2, Pencil, Plus, Trash2, Sparkles } from 'lucide-react';
 import { Account, AIUsageSummary, api, Budget, Category, User, UserChannel } from '../lib/api';
 import { currentYYYYMM, formatBRL, parseBRLToCents } from '../lib/format';
 
@@ -32,6 +32,18 @@ export function SettingsPage() {
   const [budgetCatId, setBudgetCatId] = useState('');
   const [budgetLimit, setBudgetLimit] = useState('');
   const month = currentYYYYMM();
+
+  // Edit Account modal
+  const [editingAcc, setEditingAcc] = useState<Account | null>(null);
+  const [editAccName, setEditAccName] = useState('');
+  const [editAccAliases, setEditAccAliases] = useState('');
+  const [editAccClosing, setEditAccClosing] = useState('');
+  const [editAccDue, setEditAccDue] = useState('');
+
+  // Edit Category modal
+  const [editingCat, setEditingCat] = useState<Category | null>(null);
+  const [editCatName, setEditCatName] = useState('');
+  const [editCatKeywords, setEditCatKeywords] = useState('');
 
   // Telegram pairing
   const [pairing, setPairing] = useState<{ code: string; command: string; expires_at: string } | null>(null);
@@ -84,6 +96,50 @@ export function SettingsPage() {
   async function handleArchiveAccount(a: Account) {
     if (!confirm(`Arquivar/remover a conta "${a.name}"?`)) return;
     await api.updateAccount(a.id, { is_archived: true });
+    triggerRefresh();
+  }
+
+  function startEditAccount(a: Account) {
+    setEditingAcc(a);
+    setEditAccName(a.name);
+    setEditAccAliases(a.aliases.join(', '));
+    setEditAccClosing(a.closing_day ? String(a.closing_day) : '');
+    setEditAccDue(a.due_day ? String(a.due_day) : '');
+  }
+
+  async function handleSaveEditAccount(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingAcc) return;
+    await api.updateAccount(editingAcc.id, {
+      name: editAccName,
+      aliases: editAccAliases
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+      closing_day: editingAcc.type === 'credit_card' && editAccClosing ? Number(editAccClosing) : undefined,
+      due_day: editingAcc.type === 'credit_card' && editAccDue ? Number(editAccDue) : undefined,
+    });
+    setEditingAcc(null);
+    triggerRefresh();
+  }
+
+  function startEditCategory(c: Category) {
+    setEditingCat(c);
+    setEditCatName(c.name);
+    setEditCatKeywords(c.keywords.join(', '));
+  }
+
+  async function handleSaveEditCategory(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingCat) return;
+    await api.updateCategory(editingCat.id, {
+      name: editCatName,
+      keywords: editCatKeywords
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
+    setEditingCat(null);
     triggerRefresh();
   }
 
@@ -332,6 +388,13 @@ export function SettingsPage() {
                     {a.type === 'benefit_card' ? a.subtype || 'vale' : a.type}
                   </span>
                   <button
+                    onClick={() => startEditAccount(a)}
+                    title="Editar conta / apelidos"
+                    className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-800 hover:text-emerald-400"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
                     onClick={() => handleArchiveAccount(a)}
                     title="Arquivar/remover conta"
                     className="rounded-lg p-1 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
@@ -489,20 +552,145 @@ export function SettingsPage() {
                   <div className="truncate text-[11px] text-zinc-500">{c.keywords.join(', ')}</div>
                 )}
               </div>
-              <button
-                onClick={async () => {
-                  if (!confirm(`Remover categoria ${c.name}?`)) return;
-                  await api.deleteCategory(c.id);
-                  triggerRefresh();
-                }}
-                className="ml-2 text-zinc-500 hover:text-rose-400"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              <div className="ml-2 flex items-center gap-1">
+                <button
+                  onClick={() => startEditCategory(c)}
+                  title="Editar categoria / keywords"
+                  className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-emerald-400"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!confirm(`Remover categoria ${c.name}?`)) return;
+                    await api.deleteCategory(c.id);
+                    triggerRefresh();
+                  }}
+                  className="rounded p-1 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ))}
         </div>
       </div>
+
+      {/* Edit Account Modal */}
+      {editingAcc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleSaveEditAccount}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-[#18181b] p-6"
+          >
+            <h2 className="text-lg font-semibold text-zinc-100">Editar Conta</h2>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Nome</label>
+              <input
+                required
+                value={editAccName}
+                onChange={(e) => setEditAccName(e.target.value)}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Apelidos IA (separados por vírgula)</label>
+              <input
+                value={editAccAliases}
+                onChange={(e) => setEditAccAliases(e.target.value)}
+                placeholder="ex: santander, pix, conta principal"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              />
+            </div>
+            {editingAcc.type === 'credit_card' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Dia de fechamento</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={editAccClosing}
+                    onChange={(e) => setEditAccClosing(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-zinc-400">Dia de vencimento</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={31}
+                    value={editAccDue}
+                    onChange={(e) => setEditAccDue(e.target.value)}
+                    className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none"
+                  />
+                </div>
+              </div>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingAcc(null)}
+                className="flex-1 rounded-xl border border-zinc-700 py-2 text-sm text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="flex-1 rounded-xl bg-emerald-500 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Category Modal */}
+      {editingCat && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleSaveEditCategory}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-zinc-800 bg-[#18181b] p-6"
+          >
+            <h2 className="text-lg font-semibold text-zinc-100">Editar Categoria</h2>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Nome</label>
+              <input
+                required
+                value={editCatName}
+                onChange={(e) => setEditCatName(e.target.value)}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-zinc-400">Palavras-chave (separadas por vírgula)</label>
+              <input
+                value={editCatKeywords}
+                onChange={(e) => setEditCatKeywords(e.target.value)}
+                placeholder="ex: ifood, rappi, almoco"
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 outline-none focus:border-emerald-500"
+              />
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingCat(null)}
+                className="flex-1 rounded-xl border border-zinc-700 py-2 text-sm text-zinc-300"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="flex-1 rounded-xl bg-emerald-500 py-2 text-sm font-semibold text-zinc-950 hover:bg-emerald-400"
+              >
+                Salvar
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

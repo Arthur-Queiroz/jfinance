@@ -128,6 +128,8 @@ type geminiContent struct {
 
 type geminiPart struct {
 	Text             string              `json:"text,omitempty"`
+	Thought          bool                `json:"thought,omitempty"`
+	ThoughtSignature string              `json:"thoughtSignature,omitempty"`
 	FunctionCall     *geminiFuncCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFuncResponse `json:"functionResponse,omitempty"`
 }
@@ -380,7 +382,7 @@ Regras obrigatórias:
 			if p.FunctionCall != nil {
 				calls = append(calls, *p.FunctionCall)
 			}
-			if strings.TrimSpace(p.Text) != "" {
+			if !p.Thought && strings.TrimSpace(p.Text) != "" {
 				replyTexts = append(replyTexts, strings.TrimSpace(p.Text))
 			}
 		}

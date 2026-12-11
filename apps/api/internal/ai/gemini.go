@@ -345,7 +345,7 @@ Regras obrigatórias:
 2. Se o usuário mencionar um gasto/receita SEM informar o valor (ex: "paguei a internet"), NÃO chame log_transaction; pergunte qual foi o valor.
 3. Para compras parceladas (ex: "tênis 4x de 125 no nubank"), chame log_transaction com installments=4, amount_cents=12500, amount_is_total=false. Se disser "notebook 3000 em 10x", use installments=10, amount_cents=300000, amount_is_total=true.
 4. Para reembolsos (ex: "meu amigo me mandou 50 do almoço no pix"), use type="income", is_reimbursement=true e a categoria da despesa original.
-5. Respostas curtas, escaneáveis, em português do Brasil, usando R$ com vírgula (ex: R$ 38,50).`,
+5. Respostas curtas, escaneáveis, em português do Brasil, usando R$ com vírgula (ex: R$ 38,50). Não use asteriscos (**) de Markdown na resposta; use apenas texto simples e emojis.`,
 		todayStr, now.Weekday().String(),
 		strings.Join(accLines, "\n"),
 		strings.Join(catLines, "\n"),
@@ -363,11 +363,16 @@ Regras obrigatórias:
 	var createdGroupIDs []uuid.UUID
 	var ambiguousButtons []ActionButton
 
-	for step := 0; step < 3; step++ {
+	for step := 0; step < 6; step++ {
+		toolsToUse := agentTools()
+		if step == 5 {
+			// Force final natural-language answer on the last turn
+			toolsToUse = nil
+		}
 		resp, err := s.callGemini(ctx, geminiRequest{
 			SystemInstruction: &geminiContent{Parts: []geminiPart{{Text: sysPrompt}}},
 			Contents:          contents,
-			Tools:             agentTools(),
+			Tools:             toolsToUse,
 			GenerationConfig:  &geminiGenConfig{Temperature: &temp},
 		})
 		if err != nil {
@@ -815,8 +820,8 @@ func (s *Service) toolGetAccountBalances(ctx context.Context, userID uuid.UUID, 
 
 func (s *Service) toolSearchTransactions(ctx context.Context, userID uuid.UUID, args map[string]any) map[string]any {
 	limit := int(int64Arg(args, "limit"))
-	if limit <= 0 || limit > 20 {
-		limit = 5
+	if limit <= 0 || limit > 100 {
+		limit = 25
 	}
 	orderBy := "t.occurred_at DESC, t.created_at DESC"
 	if strArg(args, "order_by") == "amount_desc" {
@@ -837,9 +842,16 @@ func (s *Service) toolSearchTransactions(ctx context.Context, userID uuid.UUID, 
 		idx++
 	}
 	if q := strArg(args, "query"); q != "" {
-		where = append(where, fmt.Sprintf("t.description ILIKE $%d", idx))
-		qArgs = append(qArgs, "%"+q+"%")
-		idx++
+		// Match both raw ILIKE and punctuation-stripped lowercase (e.g. "mcdonalds" matches "McDonald's" / "Mc Donalds")
+		cleanQ := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+				return r
+			}
+			return -1
+		}, category.NormalizeText(q))
+		where = append(where, fmt.Sprintf("(t.description ILIKE $%d OR regexp_replace(lower(t.description), '[^a-z0-9]', '', 'g') LIKE $%d)", idx, idx+1))
+		qArgs = append(qArgs, "%"+q+"%", "%"+cleanQ+"%")
+		idx += 2
 	}
 
 	sql := fmt.Sprintf(`
@@ -859,11 +871,13 @@ func (s *Service) toolSearchTransactions(ctx context.Context, userID uuid.UUID, 
 	defer rows.Close()
 
 	items := make([]map[string]any, 0)
+	var totalCents int64
 	for rows.Next() {
 		var desc, txType, accName, catName string
 		var amt int64
 		var occ time.Time
 		if err := rows.Scan(&desc, &amt, &txType, &occ, &accName, &catName); err == nil {
+			totalCents += amt
 			items = append(items, map[string]any{
 				"description":  desc,
 				"amount_cents": amt,
@@ -874,7 +888,11 @@ func (s *Service) toolSearchTransactions(ctx context.Context, userID uuid.UUID, 
 			})
 		}
 	}
-	return map[string]any{"transactions": items}
+	return map[string]any{
+		"count":        len(items),
+		"total_cents":  totalCents,
+		"transactions": items,
+	}
 }
 
 func (s *Service) toolManageSavingsGoal(ctx context.Context, userID uuid.UUID, source string, args map[string]any, accs []account.Account, now time.Time) map[string]any {

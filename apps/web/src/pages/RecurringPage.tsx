@@ -105,8 +105,12 @@ export function RecurringPage() {
           <select
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
+            required
             className="rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100"
           >
+            {accounts.length === 0 && (
+              <option value="">Cadastre uma conta em Configurações</option>
+            )}
             {accounts.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.name}

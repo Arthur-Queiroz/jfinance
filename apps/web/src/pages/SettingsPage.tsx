@@ -21,6 +21,7 @@ export function SettingsPage() {
   const [accClosing, setAccClosing] = useState('10');
   const [accDue, setAccDue] = useState('17');
   const [accAliases, setAccAliases] = useState('');
+  const [creatingAcc, setCreatingAcc] = useState(false);
 
   // New Category form
   const [catName, setCatName] = useState('');
@@ -56,21 +57,33 @@ export function SettingsPage() {
 
   async function handleCreateAccount(e: React.FormEvent) {
     e.preventDefault();
-    await api.createAccount({
-      name: accName,
-      type: accType,
-      subtype: accType === 'benefit_card' ? accSubtype : null,
-      initial_cents: parseBRLToCents(accInitial),
-      closing_day: accType === 'credit_card' ? Number(accClosing) : null,
-      due_day: accType === 'credit_card' ? Number(accDue) : null,
-      aliases: accAliases
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-    });
-    setAccName('');
-    setAccInitial('');
-    setAccAliases('');
+    if (creatingAcc) return;
+    setCreatingAcc(true);
+    try {
+      await api.createAccount({
+        name: accName,
+        type: accType,
+        subtype: accType === 'benefit_card' ? accSubtype : null,
+        initial_cents: parseBRLToCents(accInitial),
+        closing_day: accType === 'credit_card' ? Number(accClosing) : null,
+        due_day: accType === 'credit_card' ? Number(accDue) : null,
+        aliases: accAliases
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      });
+      setAccName('');
+      setAccInitial('');
+      setAccAliases('');
+      triggerRefresh();
+    } finally {
+      setCreatingAcc(false);
+    }
+  }
+
+  async function handleArchiveAccount(a: Account) {
+    if (!confirm(`Arquivar/remover a conta "${a.name}"?`)) return;
+    await api.updateAccount(a.id, { is_archived: true });
     triggerRefresh();
   }
 
@@ -302,20 +315,30 @@ export function SettingsPage() {
           />
           <button
             type="submit"
-            className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400"
+            disabled={creatingAcc}
+            className="flex items-center justify-center gap-1 rounded-xl bg-emerald-500 py-2 text-xs font-semibold text-zinc-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            <Plus className="h-3.5 w-3.5" /> Adicionar
+            <Plus className="h-3.5 w-3.5" /> {creatingAcc ? 'Salvando...' : 'Adicionar'}
           </button>
         </form>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {accounts.map((a) => (
             <div key={a.id} className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 text-sm">
-              <div className="flex items-center justify-between">
-                <span className="font-medium text-zinc-100">{a.name}</span>
-                <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] uppercase text-zinc-400">
-                  {a.type === 'benefit_card' ? a.subtype || 'vale' : a.type}
-                </span>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-zinc-100">{a.name}</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-[10px] uppercase text-zinc-400">
+                    {a.type === 'benefit_card' ? a.subtype || 'vale' : a.type}
+                  </span>
+                  <button
+                    onClick={() => handleArchiveAccount(a)}
+                    title="Arquivar/remover conta"
+                    className="rounded-lg p-1 text-zinc-500 hover:bg-rose-500/15 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="mt-1 text-base font-bold text-emerald-400">
                 {formatBRL(a.current_balance_cents)}

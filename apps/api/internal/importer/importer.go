@@ -163,17 +163,24 @@ func ParseCSV(data []byte) ([]ParsedRow, error) {
 	// Strip UTF-8 BOM if present
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-	// Detect delimiter from first non-empty line
+	// Detect delimiter across the first 15 non-empty lines (handles metadata headers like Santander)
 	lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	comma := ','
+	semiCount, commaCount := 0, 0
+	checked := 0
 	for _, l := range lines {
 		if strings.TrimSpace(l) == "" {
 			continue
 		}
-		if strings.Count(l, ";") > strings.Count(l, ",") {
-			comma = ';'
+		semiCount += strings.Count(l, ";")
+		commaCount += strings.Count(l, ",")
+		checked++
+		if checked >= 15 {
+			break
 		}
-		break
+	}
+	comma := ','
+	if semiCount > commaCount {
+		comma = ';'
 	}
 
 	r := csv.NewReader(bytes.NewReader(data))
@@ -190,13 +197,13 @@ func ParseCSV(data []byte) ([]ParsedRow, error) {
 	}
 
 	// Find header row & column indexes
-	dateCol, descCol, amtCol := -1, -1, -1
+	dateCol, descCol, detailCol, amtCol := -1, -1, -1, -1
 	headerRow := 0
 	for i, rec := range records {
-		if i > 10 {
+		if i > 20 {
 			break
 		}
-		dC, dsC, aC := -1, -1, -1
+		dC, dsC, dtC, aC := -1, -1, -1, -1
 		for j, cell := range rec {
 			norm := category.NormalizeText(cell)
 			switch {
@@ -204,12 +211,14 @@ func ParseCSV(data []byte) ([]ParsedRow, error) {
 				dC = j
 			case dsC == -1 && (strings.Contains(norm, "descr") || strings.Contains(norm, "histor") || strings.Contains(norm, "title") || strings.Contains(norm, "estabelecimento") || strings.Contains(norm, "memo") || strings.Contains(norm, "lancamento")):
 				dsC = j
+			case dtC == -1 && (strings.Contains(norm, "detalhe") || strings.Contains(norm, "complemento")):
+				dtC = j
 			case aC == -1 && (norm == "valor" || norm == "amount" || strings.Contains(norm, "valor") || strings.Contains(norm, "quantia")):
 				aC = j
 			}
 		}
 		if dC != -1 && aC != -1 {
-			dateCol, descCol, amtCol = dC, dsC, aC
+			dateCol, descCol, detailCol, amtCol = dC, dsC, dtC, aC
 			headerRow = i
 			break
 		}
@@ -247,6 +256,9 @@ func ParseCSV(data []byte) ([]ParsedRow, error) {
 		desc := "Lançamento CSV"
 		if descCol >= 0 && descCol < len(rec) && strings.TrimSpace(rec[descCol]) != "" {
 			desc = strings.TrimSpace(rec[descCol])
+		}
+		if detailCol >= 0 && detailCol < len(rec) && strings.TrimSpace(rec[detailCol]) != "" {
+			desc = desc + " — " + strings.TrimSpace(rec[detailCol])
 		}
 		txType := "income"
 		if isNeg {
@@ -364,17 +376,65 @@ func (h *Handler) Preview(c *gin.Context) {
 	}
 
 	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	ctx := c.Request.Context()
+	cats, _ := h.svc.catSvc.List(ctx, userID, "")
+	catBySlug := make(map[string]uuid.UUID, len(cats))
+	for _, ct := range cats {
+		catBySlug[strings.ToLower(ct.Slug)] = ct.ID
+	}
+
 	format := "csv"
 	var parsed []ParsedRow
-	if ext == ".ofx" || bytes.Contains(bytes.ToUpper(data[:min(512, len(data))]), []byte("<OFX")) {
+	pdfCategories := make(map[int]uuid.UUID)
+	pdfConfidences := make(map[int]float64)
+
+	if ext == ".pdf" || bytes.HasPrefix(data, []byte("%PDF")) {
+		format = "pdf"
+		if h.svc.aiSvc == nil {
+			httputil.WriteError(c, http.StatusBadRequest, "AI_UNAVAILABLE", "Importação de PDF requer Gemini configurado")
+			return
+		}
+		pdfRows, pdfErr := h.svc.aiSvc.ExtractPDFTransactions(ctx, userID, data, acc.Type, cats)
+		if pdfErr != nil {
+			httputil.WriteError(c, http.StatusBadRequest, "PARSE_ERROR", "Erro ao extrair lançamentos do PDF: "+pdfErr.Error())
+			return
+		}
+		parsed = make([]ParsedRow, 0, len(pdfRows))
+		for _, pr := range pdfRows {
+			if pr.AmountCents <= 0 || len(pr.OccurredAt) < 10 {
+				continue
+			}
+			txType := pr.Type
+			if txType != "income" {
+				txType = "expense"
+			}
+			idx := len(parsed)
+			hashSeed := fmt.Sprintf("pdf|%s|%d|%s|%d", pr.OccurredAt[:10], pr.AmountCents, strings.TrimSpace(pr.Description), idx)
+			parsed = append(parsed, ParsedRow{
+				OccurredAt:   pr.OccurredAt[:10],
+				Description:  strings.TrimSpace(pr.Description),
+				AmountCents:  pr.AmountCents,
+				Type:         txType,
+				ExternalHash: sha256Hex(hashSeed),
+			})
+			if cid, ok := catBySlug[strings.ToLower(pr.CategorySlug)]; ok {
+				pdfCategories[idx] = cid
+			}
+			pdfConfidences[idx] = pr.Confidence
+		}
+	} else if ext == ".ofx" || bytes.Contains(bytes.ToUpper(data[:min(512, len(data))]), []byte("<OFX")) {
 		format = "ofx"
 		parsed, err = ParseOFX(data)
+		if err != nil {
+			httputil.WriteError(c, http.StatusBadRequest, "PARSE_ERROR", "Erro ao interpretar extrato: "+err.Error())
+			return
+		}
 	} else {
 		parsed, err = ParseCSV(data)
-	}
-	if err != nil {
-		httputil.WriteError(c, http.StatusBadRequest, "PARSE_ERROR", "Erro ao interpretar extrato: "+err.Error())
-		return
+		if err != nil {
+			httputil.WriteError(c, http.StatusBadRequest, "PARSE_ERROR", "Erro ao interpretar extrato: "+err.Error())
+			return
+		}
 	}
 
 	// For credit card CSVs where charges are positive numbers (e.g. Nubank credit CSV),
@@ -392,13 +452,6 @@ func (h *Handler) Preview(c *gin.Context) {
 				parsed[i].Type = "expense"
 			}
 		}
-	}
-
-	ctx := c.Request.Context()
-	cats, _ := h.svc.catSvc.List(ctx, userID, "")
-	catBySlug := make(map[string]uuid.UUID, len(cats))
-	for _, ct := range cats {
-		catBySlug[strings.ToLower(ct.Slug)] = ct.ID
 	}
 
 	items := make([]PreviewItem, len(parsed))
@@ -445,12 +498,17 @@ func (h *Handler) Preview(c *gin.Context) {
 			}
 		}
 
-		// 3. Deterministic keyword match first
+		// 3. Deterministic keyword match first, then PDF Gemini category, then batch Gemini
 		if matched := category.MatchByKeywords(cats, row.Type, row.Description); matched != nil {
 			idCopy := matched.ID
 			item.SuggestedCategoryID = &idCopy
 			item.Confidence = 0.95
 			item.CategorizedBy = "keywords"
+		} else if cid, ok := pdfCategories[i]; ok {
+			idCopy := cid
+			item.SuggestedCategoryID = &idCopy
+			item.Confidence = pdfConfidences[i]
+			item.CategorizedBy = "gemini"
 		} else if !item.IsDuplicate {
 			uncategorized = append(uncategorized, ai.BatchItemInput{
 				Index:       i,

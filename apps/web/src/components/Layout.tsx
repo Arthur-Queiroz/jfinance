@@ -23,7 +23,7 @@ const NAV_ITEMS = [
   { to: '/savings', label: 'Caixinhas & Metas', icon: PiggyBank },
   { to: '/installments', label: 'Parcelamentos', icon: CreditCard },
   { to: '/recurring', label: 'Recorrências', icon: Repeat },
-  { to: '/imports', label: 'Importar CSV/OFX', icon: Upload },
+  { to: '/imports', label: 'Importar CSV/OFX/PDF', icon: Upload },
   { to: '/settings', label: 'Configurações', icon: Settings },
 ];
 

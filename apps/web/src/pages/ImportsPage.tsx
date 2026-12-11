@@ -40,6 +40,12 @@ export function ImportsPage() {
     setLoading(true);
     try {
       const res = await api.previewImport(accountId, file);
+      if (res.items.length === 0) {
+        setError('Nenhum lançamento encontrado neste arquivo. Verifique se é um extrato válido.');
+        setItems([]);
+        setPreviewMeta(null);
+        return;
+      }
       setPreviewMeta({ filename: res.filename, format: res.format });
       setItems(
         res.items.map((it) => ({
@@ -92,9 +98,9 @@ export function ImportsPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-zinc-100">Importar Extrato (CSV / OFX)</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-zinc-100">Importar Extrato / Fatura (CSV / OFX / PDF)</h1>
         <p className="text-sm text-zinc-400">
-          Detecção automática de duplicatas (Telegram/manual) e categorização assistida por IA
+          Suporte a CSV, OFX e faturas em PDF (via Gemini IA), com detecção automática de duplicatas
         </p>
       </div>
 
@@ -118,10 +124,10 @@ export function ImportsPage() {
         </div>
 
         <div className="flex-1">
-          <label className="mb-1 block text-xs text-zinc-400">Arquivo .csv ou .ofx</label>
+          <label className="mb-1 block text-xs text-zinc-400">Arquivo .csv, .ofx ou .pdf (fatura)</label>
           <input
             type="file"
-            accept=".csv,.ofx"
+            accept=".csv,.ofx,.pdf"
             onChange={(e) => setFile(e.target.files?.[0] || null)}
             className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-300 file:mr-3 file:rounded-lg file:border-0 file:bg-zinc-800 file:px-3 file:py-1 file:text-xs file:text-zinc-200"
           />

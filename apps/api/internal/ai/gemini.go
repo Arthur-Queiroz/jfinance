@@ -3,6 +3,7 @@ package ai
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -126,10 +127,16 @@ type geminiContent struct {
 	Parts []geminiPart `json:"parts"`
 }
 
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
+}
+
 type geminiPart struct {
 	Text             string              `json:"text,omitempty"`
 	Thought          bool                `json:"thought,omitempty"`
 	ThoughtSignature string              `json:"thoughtSignature,omitempty"`
+	InlineData       *geminiInlineData   `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFuncCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFuncResponse `json:"functionResponse,omitempty"`
 }
@@ -1016,6 +1023,100 @@ Transações:
 		}
 	}
 	return results, nil
+}
+
+type PDFTransactionResult struct {
+	OccurredAt   string  `json:"occurred_at"`
+	Description  string  `json:"description"`
+	AmountCents  int64   `json:"amount_cents"`
+	Type         string  `json:"type"`
+	CategorySlug string  `json:"category_slug"`
+	Confidence   float64 `json:"confidence"`
+}
+
+// ExtractPDFTransactions uses Gemini multimodal Structured Outputs to extract transactions from bank/credit card PDF statements.
+func (s *Service) ExtractPDFTransactions(ctx context.Context, userID uuid.UUID, pdfData []byte, accountType string, cats []category.Category) ([]PDFTransactionResult, error) {
+	if len(pdfData) == 0 || s.cfg.GeminiAPIKey == "" {
+		return nil, fmt.Errorf("PDF vazio ou GEMINI_API_KEY não configurada")
+	}
+	if err := s.checkQuota(ctx, userID); err != nil {
+		return nil, err
+	}
+
+	var catList []string
+	for _, c := range cats {
+		catList = append(catList, fmt.Sprintf("%s (%s, %s)", c.Slug, c.Name, c.Type))
+	}
+
+	prompt := fmt.Sprintf(`Extraia TODOS os lançamentos financeiros (compras, despesas, tarifas/IOF e eventuais estornos/receitas) deste PDF de fatura/extrato bancário brasileiro.
+Tipo da conta de destino: %s.
+
+Regras obrigatórias:
+1. Retorne apenas transações reais do detalhamento. IGNORE linhas de resumo ("Saldo Anterior", "Total Desta Fatura", "VALOR TOTAL"), ofertas de parcelamento de fatura e linhas de "PAGAMENTO DE FATURA" (pois pagamento de fatura não é receita nem despesa).
+2. Deduza o ano correto das datas DD/MM usando a data de vencimento/período da fatura (formato YYYY-MM-DD). Se uma taxa (ex: IOF DESPESA NO EXTERIOR) não tiver data própria, use a data da compra imediatamente acima.
+3. Converta valores em reais para centavos inteiros positivos (ex: R$ 88,05 -> 8805). Use type="expense" para gastos/tarifas e type="income" apenas para estornos/créditos reais.
+4. Para cada item, escolha o melhor category_slug da lista abaixo:
+%s`, accountType, strings.Join(catList, "\n"))
+
+	temp := 0.0
+	t0 := time.Now()
+	resp, err := s.callGemini(ctx, geminiRequest{
+		Contents: []geminiContent{{
+			Role: "user",
+			Parts: []geminiPart{
+				{
+					InlineData: &geminiInlineData{
+						MimeType: "application/pdf",
+						Data:     base64.StdEncoding.EncodeToString(pdfData),
+					},
+				},
+				{Text: prompt},
+			},
+		}},
+		GenerationConfig: &geminiGenConfig{
+			Temperature:      &temp,
+			ResponseMimeType: "application/json",
+			ResponseSchema: map[string]any{
+				"type": "ARRAY",
+				"items": map[string]any{
+					"type": "OBJECT",
+					"properties": map[string]any{
+						"occurred_at":   map[string]any{"type": "STRING"},
+						"description":   map[string]any{"type": "STRING"},
+						"amount_cents":  map[string]any{"type": "INTEGER"},
+						"type":          map[string]any{"type": "STRING", "enum": []string{"expense", "income"}},
+						"category_slug": map[string]any{"type": "STRING"},
+						"confidence":    map[string]any{"type": "NUMBER"},
+					},
+					"required": []string{"occurred_at", "description", "amount_cents", "type", "category_slug", "confidence"},
+				},
+			},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	s.logUsage(ctx, userID, "import_pdf", resp.UsageMetadata.PromptTokenCount, resp.UsageMetadata.CandidatesTokenCount, map[string]any{
+		"pdf_bytes":  len(pdfData),
+		"latency_ms": time.Since(t0).Milliseconds(),
+	})
+
+	if len(resp.Candidates) == 0 {
+		return nil, fmt.Errorf("nenhuma resposta retornada pelo Gemini")
+	}
+	var raw string
+	for _, p := range resp.Candidates[0].Content.Parts {
+		if !p.Thought && strings.TrimSpace(p.Text) != "" {
+			raw = p.Text
+			break
+		}
+	}
+	var out []PDFTransactionResult
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("erro ao decodificar JSON do PDF: %w", err)
+	}
+	return out, nil
 }
 
 type Handler struct {
